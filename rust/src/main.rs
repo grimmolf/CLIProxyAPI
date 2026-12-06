@@ -1,5 +1,6 @@
 use clap::Parser;
 use cliproxy_rs::core::{Account, AppState, Provider, Store, UsageRecord};
+use cliproxy_rs::tls;
 use std::{
     io::Write,
     net::SocketAddr,
@@ -79,9 +80,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .await
             .map_err(|_| "Could not initialize demo state")?;
     }
-    let client = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .build()?;
+    let client = tls::https_client()?;
     let state = AppState {
         store,
         client,

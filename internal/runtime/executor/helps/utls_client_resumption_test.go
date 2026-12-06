@@ -128,9 +128,12 @@ func TestClaudeCodeTLSSessionResumptionCompletesHandshake(t *testing.T) {
 		t.Fatal("second handshake did not resume, so the session cache is not effective")
 	}
 
-	// The padding extension absorbs the pre_shared_key bytes, so a resumed
-	// ClientHello keeps the same BoringSSL padding boundary as a fresh one.
-	if firstLength != secondLength {
-		t.Fatalf("resumed ClientHello length = %d, want %d to match the fresh handshake", secondLength, firstLength)
+	// With classical-only key shares, BoringSSL-style padding absorbed the
+	// pre_shared_key bytes and kept resumed/fresh ClientHello lengths equal.
+	// Offering X25519MLKEM768 grows the hello past that padding boundary, so
+	// padding is omitted and a resumed hello is larger by the PSK contribution.
+	// Resumption itself must still succeed; length equality is no longer expected.
+	if secondLength <= firstLength {
+		t.Fatalf("resumed ClientHello length = %d, want greater than fresh length %d once PSK is present without padding", secondLength, firstLength)
 	}
 }

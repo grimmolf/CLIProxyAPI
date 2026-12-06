@@ -1053,7 +1053,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let app = routes().with_state(AppState {
             store: Store::open(dir.path().join("accounts.json")).await.unwrap(),
-            client: reqwest::Client::new(),
+            client: crate::tls::client(),
             api_key: None,
             management_token: "token".to_owned(),
             demo: false,

@@ -8,7 +8,10 @@ description = "Experimental Rust multi-account AI proxy with an embedded dashboa
 [dependencies]
 axum = { version = "0.8", features = ["macros"] }
 tokio = { version = "1", features = ["full"] }
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "stream"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-webpki-roots-no-provider", "json", "stream"] }
+# Install aws-lc-rs (with prefer-post-quantum) as the process CryptoProvider so
+# outbound HTTPS offers X25519MLKEM768 first and falls back to classical X25519.
+rustls = { version = "0.23", default-features = false, features = ["std", "aws_lc_rs", "prefer-post-quantum", "tls12"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 uuid = { version = "1", features = ["v4", "serde"] }

@@ -50,13 +50,16 @@ func TestUtlsRoundTripperBoundsTLSHandshake(t *testing.T) {
 	}
 }
 
-func TestClaudeOAuthTLSClientHelloSpecMatchesNative220Capture(t *testing.T) {
+func TestClaudeOAuthTLSClientHelloSpecMatchesNativePQCapture(t *testing.T) {
 	t.Parallel()
 
-	const wantJA3 = "771,4865-4866-4867-49195-49199-49196-49200-52393-52392-49161-49171-49162-49172-156-157-47-53,0-23-65281-10-11-35-13-51-45-43,29-23-24,0"
-	const wantJA3MD5 = "203503b7023848ab87b9836c336b8e81"
+	// Node 24 / OpenSSL 3.5 offers X25519MLKEM768 (4588) ahead of classical X25519.
+	const wantJA3 = "771,4865-4866-4867-49195-49199-49196-49200-52393-52392-49161-49171-49162-49172-156-157-47-53,0-23-65281-10-11-35-13-51-45-43,4588-29-23-24,0"
+	const wantJA3MD5 = "117e3a479f24fc1d38052d156be91f71"
 	wantCipherSuites := []uint16{4865, 4866, 4867, 49195, 49199, 49196, 49200, 52393, 52392, 49161, 49171, 49162, 49172, 156, 157, 47, 53}
 	wantExtensions := []uint16{0, 23, 65281, 10, 11, 35, 13, 51, 45, 43}
+	wantCurves := []tls.CurveID{tls.X25519MLKEM768, tls.X25519, tls.CurveP256, tls.CurveP384}
+	wantKeyShares := []tls.CurveID{tls.X25519MLKEM768, tls.X25519}
 
 	spec := claudeOAuthTLSClientHelloSpec()
 	if !reflect.DeepEqual(spec.CipherSuites, wantCipherSuites) {
@@ -67,6 +70,17 @@ func TestClaudeOAuthTLSClientHelloSpecMatchesNative220Capture(t *testing.T) {
 		t.Fatalf("extension types = %v, want %v", extensionTypes, wantExtensions)
 	}
 	curves := spec.Extensions[3].(*tls.SupportedCurvesExtension).Curves
+	if !reflect.DeepEqual(curves, wantCurves) {
+		t.Fatalf("supported curves = %v, want %v", curves, wantCurves)
+	}
+	keyShares := spec.Extensions[7].(*tls.KeyShareExtension).KeyShares
+	gotKeyShares := make([]tls.CurveID, len(keyShares))
+	for i, share := range keyShares {
+		gotKeyShares[i] = share.Group
+	}
+	if !reflect.DeepEqual(gotKeyShares, wantKeyShares) {
+		t.Fatalf("key shares = %v, want %v", gotKeyShares, wantKeyShares)
+	}
 	points := spec.Extensions[4].(*tls.SupportedPointsExtension).SupportedPoints
 	actualJA3 := "771," + joinClaudeOAuthUint16(spec.CipherSuites) + "," + joinClaudeOAuthUint16(extensionTypes) + "," + joinClaudeOAuthCurves(curves) + "," + joinClaudeOAuthUint8(points)
 	if actualJA3 != wantJA3 {
@@ -81,8 +95,9 @@ func TestClaudeOAuthTLSClientHelloSpecMatchesNative220Capture(t *testing.T) {
 	}
 
 	record := captureClaudeOAuthClientHello(t)
-	if got := len(record) - 9; got != 245 {
-		t.Fatalf("ClientHello length = %d, want 245", got)
+	// Hybrid + classical key shares grow the ClientHello well past the old 245-byte classical capture.
+	if got := len(record) - 9; got != 1467 {
+		t.Fatalf("ClientHello length = %d, want 1467", got)
 	}
 }
 

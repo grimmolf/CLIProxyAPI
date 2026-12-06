@@ -4,6 +4,10 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto"
+	"crypto/ecdsa"
+	"crypto/ed25519"
+	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
@@ -26,6 +30,108 @@ import (
 )
 
 const homeCertificateRequestTimeout = 30 * time.Second
+
+// Supported home mTLS client key algorithms. RSA-2048 remains the default so
+// existing deployments keep working; ECDSA P-256 and Ed25519 are available now
+// so an ML-DSA option can be added later without another hard-coded path.
+const (
+	ClientKeyAlgorithmRSA       = "rsa"
+	ClientKeyAlgorithmECDSAP256 = "ecdsa-p256"
+	ClientKeyAlgorithmEd25519   = "ed25519"
+	defaultClientKeyRSABits     = 2048
+)
+
+// ClientKeyOptions controls generation of a new home mTLS client private key.
+// Existing key files are always loaded as-is regardless of these options.
+type ClientKeyOptions struct {
+	Algorithm string
+	RSABits   int
+}
+
+func (o ClientKeyOptions) normalized() (ClientKeyOptions, error) {
+	algorithm := strings.ToLower(strings.TrimSpace(o.Algorithm))
+	if algorithm == "" {
+		algorithm = ClientKeyAlgorithmRSA
+	}
+	bits := o.RSABits
+	if bits <= 0 {
+		bits = defaultClientKeyRSABits
+	}
+	switch algorithm {
+	case ClientKeyAlgorithmRSA:
+		if bits < 2048 {
+			return ClientKeyOptions{}, fmt.Errorf("home client key rsa bits must be >= 2048")
+		}
+	case ClientKeyAlgorithmECDSAP256, ClientKeyAlgorithmEd25519:
+	default:
+		return ClientKeyOptions{}, fmt.Errorf("home client key algorithm %q is unsupported", o.Algorithm)
+	}
+	return ClientKeyOptions{Algorithm: algorithm, RSABits: bits}, nil
+}
+
+// ClientKeyOptionsFromEnv reads HOME_CLIENT_KEY_TYPE / HOME_CLIENT_KEY_BITS
+// (also accepting the lower-case spellings used elsewhere for Home env vars).
+func ClientKeyOptionsFromEnv() (ClientKeyOptions, error) {
+	opts := ClientKeyOptions{
+		Algorithm: firstNonEmptyEnv("HOME_CLIENT_KEY_TYPE", "home_client_key_type"),
+	}
+	if rawBits := firstNonEmptyEnv("HOME_CLIENT_KEY_BITS", "home_client_key_bits"); rawBits != "" {
+		bits, errParse := strconv.Atoi(rawBits)
+		if errParse != nil {
+			return ClientKeyOptions{}, fmt.Errorf("home client key bits: %w", errParse)
+		}
+		opts.RSABits = bits
+	}
+	return opts.normalized()
+}
+
+func firstNonEmptyEnv(keys ...string) string {
+	for _, key := range keys {
+		if value, ok := os.LookupEnv(key); ok {
+			if trimmed := strings.TrimSpace(value); trimmed != "" {
+				return trimmed
+			}
+		}
+	}
+	return ""
+}
+
+// clientKeyOptionsOverride lets command-line flags win over environment variables
+// for newly generated keys. Existing on-disk keys are never rewritten.
+var clientKeyOptionsOverride *ClientKeyOptions
+
+// SetClientKeyOptions configures the algorithm/size used when generating a new
+// home mTLS client key. Pass a zero-value Algorithm to keep the env/default path
+// while still overriding RSA bit size when RSABits > 0.
+func SetClientKeyOptions(opts ClientKeyOptions) error {
+	if strings.TrimSpace(opts.Algorithm) == "" && opts.RSABits <= 0 {
+		clientKeyOptionsOverride = nil
+		return nil
+	}
+	if strings.TrimSpace(opts.Algorithm) == "" {
+		envOpts, errEnv := ClientKeyOptionsFromEnv()
+		if errEnv != nil {
+			return errEnv
+		}
+		opts.Algorithm = envOpts.Algorithm
+		if opts.RSABits <= 0 {
+			opts.RSABits = envOpts.RSABits
+		}
+	}
+	normalized, errNormalize := opts.normalized()
+	if errNormalize != nil {
+		return errNormalize
+	}
+	clientKeyOptionsOverride = &normalized
+	return nil
+}
+
+func resolvedClientKeyOptions() (ClientKeyOptions, error) {
+	if clientKeyOptionsOverride != nil {
+		return *clientKeyOptionsOverride, nil
+	}
+	return ClientKeyOptionsFromEnv()
+}
 
 type homeJWTClaims struct {
 	CertificateID    string `json:"certificate_id"`
@@ -146,7 +252,11 @@ func ensureHomeCertificateFiles(ctx context.Context, claims homeJWTClaims, paths
 	if errMkdir := os.MkdirAll(paths.Dir, 0o700); errMkdir != nil {
 		return errMkdir
 	}
-	key, errKey := loadOrCreateClientKey(paths.ClientKey)
+	keyOpts, errKeyOpts := resolvedClientKeyOptions()
+	if errKeyOpts != nil {
+		return errKeyOpts
+	}
+	key, errKey := loadOrCreateClientKey(paths.ClientKey, keyOpts)
 	if errKey != nil {
 		return errKey
 	}
@@ -216,13 +326,13 @@ func normalizeFingerprint(fingerprint string) string {
 	return fingerprint
 }
 
-func loadOrCreateClientKey(path string) (*rsa.PrivateKey, error) {
+func loadOrCreateClientKey(path string, opts ClientKeyOptions) (crypto.Signer, error) {
 	if fileExists(path) {
 		raw, errRead := os.ReadFile(path)
 		if errRead != nil {
 			return nil, errRead
 		}
-		key, errParse := parseRSAPrivateKeyPEM(raw)
+		key, errParse := parseClientPrivateKeyPEM(raw)
 		if errParse != nil {
 			return nil, errParse
 		}
@@ -231,15 +341,53 @@ func loadOrCreateClientKey(path string) (*rsa.PrivateKey, error) {
 		}
 		return key, nil
 	}
-	key, errKey := rsa.GenerateKey(rand.Reader, 2048)
-	if errKey != nil {
-		return nil, errKey
+	normalized, errNormalize := opts.normalized()
+	if errNormalize != nil {
+		return nil, errNormalize
 	}
-	raw := pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)})
-	if errWrite := writeFile0600(path, raw); errWrite != nil {
+	key, pemBytes, errGenerate := generateClientPrivateKeyPEM(normalized)
+	if errGenerate != nil {
+		return nil, errGenerate
+	}
+	if errWrite := writeFile0600(path, pemBytes); errWrite != nil {
 		return nil, errWrite
 	}
 	return key, nil
+}
+
+func generateClientPrivateKeyPEM(opts ClientKeyOptions) (crypto.Signer, []byte, error) {
+	switch opts.Algorithm {
+	case ClientKeyAlgorithmRSA:
+		key, errKey := rsa.GenerateKey(rand.Reader, opts.RSABits)
+		if errKey != nil {
+			return nil, nil, errKey
+		}
+		// Keep PKCS#1 for newly generated RSA keys so existing tooling that
+		// expects "RSA PRIVATE KEY" continues to work.
+		return key, pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}), nil
+	case ClientKeyAlgorithmECDSAP256:
+		key, errKey := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		if errKey != nil {
+			return nil, nil, errKey
+		}
+		der, errMarshal := x509.MarshalPKCS8PrivateKey(key)
+		if errMarshal != nil {
+			return nil, nil, errMarshal
+		}
+		return key, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}), nil
+	case ClientKeyAlgorithmEd25519:
+		_, key, errKey := ed25519.GenerateKey(rand.Reader)
+		if errKey != nil {
+			return nil, nil, errKey
+		}
+		der, errMarshal := x509.MarshalPKCS8PrivateKey(key)
+		if errMarshal != nil {
+			return nil, nil, errMarshal
+		}
+		return key, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}), nil
+	default:
+		return nil, nil, fmt.Errorf("home client key algorithm %q is unsupported", opts.Algorithm)
+	}
 }
 
 func writeFile0600(path string, raw []byte) error {
@@ -258,33 +406,46 @@ func chmodCertificateFiles(paths certificatePaths) error {
 	return nil
 }
 
-func parseRSAPrivateKeyPEM(raw []byte) (*rsa.PrivateKey, error) {
+func parseClientPrivateKeyPEM(raw []byte) (crypto.Signer, error) {
 	block, _ := pem.Decode(raw)
 	if block == nil {
 		return nil, fmt.Errorf("client key pem is invalid")
 	}
 	switch block.Type {
 	case "RSA PRIVATE KEY":
-		return x509.ParsePKCS1PrivateKey(block.Bytes)
+		key, errParse := x509.ParsePKCS1PrivateKey(block.Bytes)
+		if errParse != nil {
+			return nil, errParse
+		}
+		return key, nil
+	case "EC PRIVATE KEY":
+		key, errParse := x509.ParseECPrivateKey(block.Bytes)
+		if errParse != nil {
+			return nil, errParse
+		}
+		return key, nil
 	case "PRIVATE KEY":
 		key, errParse := x509.ParsePKCS8PrivateKey(block.Bytes)
 		if errParse != nil {
 			return nil, errParse
 		}
-		rsaKey, ok := key.(*rsa.PrivateKey)
+		signer, ok := key.(crypto.Signer)
 		if !ok {
-			return nil, fmt.Errorf("client key is not rsa")
+			return nil, fmt.Errorf("client key type %T is not a signer", key)
 		}
-		return rsaKey, nil
+		return signer, nil
 	default:
 		return nil, fmt.Errorf("client key pem type %q is unsupported", block.Type)
 	}
 }
 
-func createClientCSR(certificateID string, key *rsa.PrivateKey) ([]byte, error) {
+func createClientCSR(certificateID string, key crypto.Signer) ([]byte, error) {
 	certificateID = strings.TrimSpace(certificateID)
 	if certificateID == "" {
 		return nil, fmt.Errorf("certificate id is required")
+	}
+	if key == nil {
+		return nil, fmt.Errorf("client key is required")
 	}
 	template := &x509.CertificateRequest{
 		Subject: pkix.Name{

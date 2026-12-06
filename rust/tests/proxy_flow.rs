@@ -8,7 +8,10 @@ use axum::{
     response::{IntoResponse, Response},
     routing::post,
 };
-use cliproxy_rs::core::{Account, AppState, Provider, Store};
+use cliproxy_rs::{
+    core::{Account, AppState, Provider, Store},
+    tls,
+};
 use futures_util::StreamExt;
 use serde_json::{Value, json};
 use tokio::sync::{Mutex, mpsc};
@@ -73,10 +76,7 @@ async fn setup() -> (AppState, Mock, tempfile::TempDir, String) {
         store: Store::open(directory.path().join("state.json"))
             .await
             .unwrap(),
-        client: reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .unwrap(),
+        client: tls::https_client().unwrap(),
         api_key: Some("client-key".into()),
         management_token: "management-key".into(),
         demo: false,
