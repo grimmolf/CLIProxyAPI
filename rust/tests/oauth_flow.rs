@@ -5,6 +5,7 @@ use axum::{
 use cliproxy_rs::{
     app,
     core::{AppState, Store},
+    tls,
 };
 use serde_json::{Value, json};
 use tower::ServiceExt;
@@ -17,7 +18,7 @@ async fn state() -> (AppState, tempfile::TempDir) {
     (
         AppState {
             store,
-            client: reqwest::Client::new(),
+            client: tls::client(),
             api_key: None,
             management_token: "management-test-token".into(),
             demo: false,

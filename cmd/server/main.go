@@ -127,6 +127,8 @@ func main() {
 	var password string
 	var homeJWT string
 	var homeDisableClusterDiscovery bool
+	var homeClientKeyType string
+	var homeClientKeyBits int
 	var tuiMode bool
 	var standalone bool
 	var managementBaseURL string
@@ -156,6 +158,8 @@ func main() {
 	flag.StringVar(&password, "password", "", "")
 	flag.StringVar(&homeJWT, "home-jwt", "", "Home control plane JWT for mTLS certificate bootstrap and connection")
 	flag.BoolVar(&homeDisableClusterDiscovery, "home-disable-cluster-discovery", false, "Disable Home CLUSTER NODES discovery and keep using the configured -home-jwt address")
+	flag.StringVar(&homeClientKeyType, "home-client-key-type", "", "Algorithm for newly generated Home mTLS client keys: rsa (default), ecdsa-p256, or ed25519. Existing keys are never rewritten. Also HOME_CLIENT_KEY_TYPE.")
+	flag.IntVar(&homeClientKeyBits, "home-client-key-bits", 0, "RSA bit size for newly generated Home mTLS client keys (default 2048, minimum 2048). Also HOME_CLIENT_KEY_BITS.")
 	flag.BoolVar(&tuiMode, "tui", false, "Start with terminal management UI")
 	flag.BoolVar(&standalone, "standalone", false, "In TUI mode, start an embedded local server")
 	flag.StringVar(&managementBaseURL, "management-base-url", "", "Base URL of remote management API for TUI client mode (e.g. https://proxy.example.com)")
@@ -271,6 +275,15 @@ func main() {
 	if strings.TrimSpace(homeJWT) == "" {
 		if v, ok := lookupEnv("HOME_JWT", "home_jwt"); ok {
 			homeJWT = v
+		}
+	}
+	if strings.TrimSpace(homeClientKeyType) != "" || homeClientKeyBits > 0 {
+		if errHomeKey := home.SetClientKeyOptions(home.ClientKeyOptions{
+			Algorithm: homeClientKeyType,
+			RSABits:   homeClientKeyBits,
+		}); errHomeKey != nil {
+			log.Errorf("invalid home client key options: %v", errHomeKey)
+			return
 		}
 	}
 

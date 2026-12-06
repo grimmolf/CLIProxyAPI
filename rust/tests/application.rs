@@ -3,7 +3,10 @@ use axum::{
     body::{Body, to_bytes},
     http::{Request, StatusCode},
 };
-use cliproxy_rs::core::{AppState, Store};
+use cliproxy_rs::{
+    core::{AppState, Store},
+    tls,
+};
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
@@ -41,10 +44,7 @@ async fn management_is_authenticated_persistent_and_secret_free() {
     let store = Store::open(path.clone()).await.unwrap();
     let state = AppState {
         store: store.clone(),
-        client: reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .unwrap(),
+        client: tls::https_client().unwrap(),
         api_key: Some("inference-only".into()),
         management_token: "management-only".into(),
         demo: false,
@@ -141,7 +141,7 @@ async fn embedded_assets_health_and_demo_inference_boundary() {
         store: Store::open(directory.path().join("state.json"))
             .await
             .unwrap(),
-        client: reqwest::Client::new(),
+        client: tls::client(),
         api_key: None,
         management_token: "demo".into(),
         demo: true,

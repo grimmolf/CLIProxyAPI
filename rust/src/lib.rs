@@ -2,6 +2,7 @@ pub mod core;
 pub mod oauth;
 pub mod protocol;
 pub mod proxy;
+pub mod tls;
 pub mod web;
 
 use axum::{

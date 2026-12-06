@@ -187,7 +187,9 @@ func newClaudeCodeTLSConfig(host string, sessionCache tls.ClientSessionCache) *t
 }
 
 // claudeCodeTLSClientHelloSpec reproduces the deterministic Node/OpenSSL
-// ClientHello emitted by Claude Code 2.1.220 on macOS arm64. Keep this spec in
+// ClientHello used by Claude Code inference, updated to match Node 24 /
+// OpenSSL 3.5 by offering X25519MLKEM768 ahead of classical X25519. Keep the
+// rest of this shape (cipher suites, extensions, ALPN http/1.1, padding) in
 // sync with a fresh native capture whenever the advertised Claude Code version
 // changes.
 func claudeCodeTLSClientHelloSpec() *tls.ClientHelloSpec {
@@ -216,7 +218,7 @@ func claudeCodeTLSClientHelloSpec() *tls.ClientHelloSpec {
 			&tls.SNIExtension{},
 			&tls.ExtendedMasterSecretExtension{},
 			&tls.RenegotiationInfoExtension{Renegotiation: tls.RenegotiateOnceAsClient},
-			&tls.SupportedCurvesExtension{Curves: []tls.CurveID{tls.X25519, tls.CurveP256, tls.CurveP384}},
+			&tls.SupportedCurvesExtension{Curves: []tls.CurveID{tls.X25519MLKEM768, tls.X25519, tls.CurveP256, tls.CurveP384}},
 			&tls.SupportedPointsExtension{SupportedPoints: []byte{0}},
 			&tls.SessionTicketExtension{},
 			&tls.ALPNExtension{AlpnProtocols: []string{"http/1.1"}},
@@ -233,7 +235,13 @@ func claudeCodeTLSClientHelloSpec() *tls.ClientHelloSpec {
 				tls.PKCS1WithSHA1,
 			}},
 			&tls.SCTExtension{},
-			&tls.KeyShareExtension{KeyShares: []tls.KeyShare{{Group: tls.X25519}}},
+			// Offer the ML-KEM hybrid first and keep a classical X25519 share so
+			// peers without PQ support can still complete without a second flight
+			// when they select X25519.
+			&tls.KeyShareExtension{KeyShares: []tls.KeyShare{
+				{Group: tls.X25519MLKEM768},
+				{Group: tls.X25519},
+			}},
 			&tls.PSKKeyExchangeModesExtension{Modes: []uint8{tls.PskModeDHE}},
 			&tls.SupportedVersionsExtension{Versions: []uint16{tls.VersionTLS13, tls.VersionTLS12}},
 			&tls.UtlsPaddingExtension{GetPaddingLen: tls.BoringPaddingStyle},

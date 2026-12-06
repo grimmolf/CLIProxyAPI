@@ -676,7 +676,7 @@ mod tests {
         (
             AppState {
                 store,
-                client: reqwest::Client::new(),
+                client: crate::tls::client(),
                 api_key: None,
                 management_token: "test".into(),
                 demo: false,
